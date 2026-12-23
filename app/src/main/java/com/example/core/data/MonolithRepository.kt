@@ -9,22 +9,35 @@ import com.example.core.database.InstanceEntity
 import com.example.core.database.LauncherSettingsEntity
 import com.example.core.database.MonolithDatabase
 import com.example.core.network.AuthRepository
+import com.example.core.network.CacheStats
+import com.example.core.network.ContentProvider
+import com.example.core.network.ContentRepository
+import com.example.core.network.DependencyResolutionPlan
 import com.example.core.network.DownloadProgress
+import com.example.core.network.LoaderVersionInfo
+import com.example.core.network.ModLoaderInstaller
 import com.example.core.network.ModrinthFile
 import com.example.core.network.ModrinthProjectHit
 import com.example.core.network.ModrinthVersion
 import com.example.core.network.MojangDownloadRepository
 import com.example.core.network.MojangVersionSummary
+import com.example.core.network.ResolvedInstallItem
+import com.example.core.network.SearchBatchResult
+import com.example.core.network.UnifiedProject
 import com.example.core.network.VersionManifestV2
+import com.example.core.model.ContentType
+import com.example.core.model.ModLoaderType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.io.File
 import java.util.UUID
 
 class MonolithRepository(
     private val db: MonolithDatabase,
     val mojangRepo: MojangDownloadRepository,
-    val authRepo: AuthRepository
+    val authRepo: AuthRepository,
+    val contentRepo: ContentRepository
 ) {
     val instances: Flow<List<InstanceEntity>> = db.instanceDao().observeAll()
     val selectedInstance: Flow<InstanceEntity?> = db.instanceDao().observeSelected()
@@ -34,6 +47,8 @@ class MonolithRepository(
     val settings: Flow<LauncherSettingsEntity> = db.settingsDao().observe().map {
         it ?: LauncherSettingsEntity()
     }
+    val cacheStats: Flow<CacheStats> = contentRepo.cacheStats
+    val modLoaderInstaller: ModLoaderInstaller by lazy { ModLoaderInstaller(mojangRepo.versionsDir) }
 
     fun observeContentForInstance(instanceId: String): Flow<List<InstalledContentEntity>> =
         db.contentDao().observeForInstance(instanceId)
@@ -184,6 +199,33 @@ class MonolithRepository(
         onLog: (String) -> Unit
     ): Flow<DownloadProgress> = mojangRepo.installMinecraftVersion(summary, verifySha1, onLog)
 
+    suspend fun fetchModLoaderVersions(
+        loader: ModLoaderType,
+        mcVersion: String
+    ): Result<List<LoaderVersionInfo>> = modLoaderInstaller.fetchLatestLoaderVersions(loader, mcVersion)
+
+    fun installModLoader(
+        instance: InstanceEntity,
+        onLog: (String) -> Unit
+    ): Flow<DownloadProgress> {
+        val loader = runCatching { ModLoaderType.valueOf(instance.loaderType) }.getOrDefault(ModLoaderType.VANILLA)
+        return modLoaderInstaller.installLoaderProfile(
+            loader = loader,
+            mcVersion = instance.mcVersion,
+            loaderVersion = instance.loaderVersion.ifBlank {
+                when (loader) {
+                    ModLoaderType.FABRIC -> "0.16.9"
+                    ModLoaderType.QUILT -> "0.26.4"
+                    ModLoaderType.FORGE -> "47.3.0"
+                    ModLoaderType.NEOFORGE -> "21.4.41-beta"
+                    else -> ""
+                }
+            },
+            librariesDir = mojangRepo.librariesDir,
+            onLog = onLog
+        )
+    }
+
     suspend fun searchModrinth(
         query: String,
         projectType: String,
@@ -239,4 +281,79 @@ class MonolithRepository(
         db.contentDao().setEnabled(id, enabled)
 
     suspend fun deleteInstalledContent(id: String) = db.contentDao().deleteById(id)
+
+    // ---- Единый Modrinth + CurseForge API с кэшем и зависимостями ----
+    suspend fun pruneExpiredCache(): Int = contentRepo.pruneExpiredCache()
+
+    suspend fun clearApiCache() = contentRepo.clearAllCache()
+
+    suspend fun searchUnifiedContent(
+        query: String,
+        provider: ContentProvider,
+        contentType: ContentType,
+        mcVersion: String?,
+        loader: ModLoaderType?,
+        forceRefresh: Boolean
+    ): Result<SearchBatchResult> = contentRepo.search(
+        query = query,
+        provider = provider,
+        contentType = contentType,
+        mcVersion = mcVersion,
+        loader = loader,
+        forceRefresh = forceRefresh
+    )
+
+    suspend fun resolveDependencies(
+        project: UnifiedProject,
+        targetMcVersion: String,
+        targetLoader: ModLoaderType,
+        installedProjectIds: Set<String>
+    ): Result<DependencyResolutionPlan> = contentRepo.resolveDependencies(
+        project = project,
+        targetMcVersion = targetMcVersion,
+        targetLoader = targetLoader,
+        installedProjectIds = installedProjectIds
+    )
+
+    fun installResolvedBatch(
+        instance: InstanceEntity,
+        items: List<ResolvedInstallItem>,
+        folderName: String,
+        contentTypeName: String,
+        verifySha1: Boolean,
+        onLog: (String) -> Unit
+    ): Flow<DownloadProgress> {
+        val instanceDir = mojangRepo.ensureInstanceDirectories(instance.gameDirName)
+        val targetDir = File(instanceDir, folderName)
+        return contentRepo.downloadResolvedItems(
+            items = items,
+            targetDir = targetDir,
+            verifySha1 = verifySha1,
+            onLog = onLog
+        )
+    }
+
+    suspend fun recordInstalledItems(
+        instanceId: String,
+        items: List<ResolvedInstallItem>,
+        contentTypeName: String
+    ) {
+        items.filterNot { it.alreadyInstalled }.forEach { item ->
+            db.contentDao().upsert(
+                InstalledContentEntity(
+                    id = "${instanceId}_${item.project.provider}_${item.project.id}",
+                    instanceId = instanceId,
+                    projectId = item.project.id,
+                    title = item.project.title,
+                    author = item.project.author,
+                    contentType = contentTypeName,
+                    versionNumber = item.version.versionNumber,
+                    fileName = item.version.fileName,
+                    sha1 = item.version.sha1,
+                    iconUrl = item.project.iconUrl.orEmpty(),
+                    isEnabled = true
+                )
+            )
+        }
+    }
 }

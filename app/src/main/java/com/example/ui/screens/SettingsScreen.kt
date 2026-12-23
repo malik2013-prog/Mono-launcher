@@ -11,17 +11,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.FileUpload
@@ -42,6 +43,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -63,10 +66,23 @@ import com.example.core.model.JreRuntime
 import com.example.core.model.ThemeMode
 import com.example.ui.components.GlassCard
 import com.example.ui.components.MonolithBadge
-import com.example.ui.components.SectionHeader
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.StatusInfo
 import com.example.ui.theme.StatusWarning
+
+private data class SettingsCategory(
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector
+)
+
+private val categories = listOf(
+    SettingsCategory("Java (JRE)", "8 / 17 / 21 и импорт", Icons.Rounded.DeveloperBoard),
+    SettingsCategory("ОЗУ и GC", "Память и JVM-флаги", Icons.Rounded.Memory),
+    SettingsCategory("Рендерер", "GL4ES / Zink / ANGLE", Icons.Rounded.Layers),
+    SettingsCategory("Ввод", "Сенсор и геймпады", Icons.Rounded.Gamepad),
+    SettingsCategory("Тема и фон", "Цвета, шрифт, размытие", Icons.Rounded.Palette)
+)
 
 @Composable
 fun SettingsScreen(
@@ -85,411 +101,331 @@ fun SettingsScreen(
         .getOrDefault(GcAlgorithm.G1GC)
     val activeRam = selectedInstance?.ramMb ?: settings.defaultRamMb
 
+    var selectedCategory by remember { mutableIntStateOf(0) }
     var jvmFlags by remember(selectedInstance?.id, selectedInstance?.customJvmArgs) {
         mutableStateOf(selectedInstance?.customJvmArgs ?: "-Dfml.ignoreInvalidMinecraftCertificates=true")
     }
 
-    // Zero-permission Photo Picker для кастомного фона
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             onUpdateSettings {
-                it.copy(
-                    backgroundPreset = BackgroundPreset.CUSTOM.name,
-                    customBackgroundUri = uri.toString()
-                )
+                it.copy(backgroundPreset = BackgroundPreset.CUSTOM.name, customBackgroundUri = uri.toString())
             }
         }
     }
 
-    // SAF-выбор для импорта .tar.xz архива JRE
     val jrePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            onImportJreArchive(uri.lastPathSegment ?: "custom-jre.tar.xz")
-        }
+        if (uri != null) onImportJreArchive(uri.lastPathSegment ?: "custom-jre.tar.xz")
     }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+    // Двухпанельный горизонтальный экран настроек
+    Row(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item {
-            Column {
-                Text(
-                    text = "Движок и кастомизация",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = if (selectedInstance != null) "Профиль: ${selectedInstance.name}"
-                    else "Глобальные параметры JVM и темы",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-
-        // ---- 1. Менеджер Java (JRE 8 / 17 / 21) ----
-        item {
-            SectionHeader(
-                title = "Среда Java (OpenJDK)",
-                subtitle = "Переключение JRE и импорт .tar.xz для ARM64/x86_64",
-                trailing = {
-                    OutlinedButton(
-                        onClick = { jrePicker.launch(arrayOf("*/*")) },
-                        modifier = Modifier.testTag("import_jre_button"),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(".tar.xz")
-                    }
-                }
+        // Левая панель категорий
+        Column(
+            modifier = Modifier
+                .width(210.dp)
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Настройки",
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground
             )
-        }
-
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                JreRuntime.entries.forEach { jre ->
-                    val selected = activeJre == jre
-                    GlassCard(
-                        onClick = {
-                            onUpdateSettings { it.copy(defaultJre = jre.name) }
-                            selectedInstance?.let {
-                                onUpdateInstanceRuntime(it, jre, activeRenderer, activeRam, activeGc, jvmFlags)
-                            }
-                        },
-                        borderColor = if (selected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.DeveloperBoard,
-                                    contentDescription = null,
-                                    tint = if (selected) MaterialTheme.colorScheme.primary else StatusInfo
-                                )
-                                Column {
-                                    Text(jre.label, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-                                    Text(jre.recommendedFor, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            if (selected) {
-                                MonolithBadge(text = "ВЫБРАНО", color = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
-                }
+            if (selectedInstance != null) {
+                Text(
+                    text = selectedInstance.name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1
+                )
             }
-        }
 
-        // ---- 2. Память ОЗУ и Сборщик мусора ----
-        item {
-            SectionHeader(title = "Память JVM и сборщик мусора")
-        }
-
-        item {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+            categories.forEachIndexed { idx, cat ->
+                val isSelected = selectedCategory == idx
+                GlassCard(
+                    onClick = { selectedCategory = idx },
+                    borderColor = if (isSelected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                    backgroundColor = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Rounded.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text("Выделено ОЗУ (-Xmx)", style = MaterialTheme.typography.titleSmall)
-                        }
-                        Text(
-                            text = "$activeRam МБ",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = JetBrainsMonoFamily,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MaterialTheme.colorScheme.primary
+                        Icon(
+                            cat.icon,
+                            contentDescription = cat.title,
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
                         )
-                    }
-
-                    Slider(
-                        value = activeRam.toFloat(),
-                        onValueChange = { newVal ->
-                            val snapped = (newVal / 256f).toInt() * 256
-                            onUpdateSettings { it.copy(defaultRamMb = snapped) }
-                            selectedInstance?.let {
-                                onUpdateInstanceRuntime(it, activeJre, activeRenderer, snapped, activeGc, jvmFlags)
-                            }
-                        },
-                        valueRange = 1024f..8192f,
-                        modifier = Modifier.testTag("ram_slider")
-                    )
-
-                    Text(
-                        text = "-Xms${(activeRam / 2).coerceAtLeast(512)}M -Xmx${activeRam}M ${activeGc.flag}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(GcAlgorithm.entries) { gc ->
-                            FilterChip(
-                                selected = activeGc == gc,
-                                onClick = {
-                                    onUpdateSettings { it.copy(defaultGc = gc.name) }
-                                    selectedInstance?.let {
-                                        onUpdateInstanceRuntime(it, activeJre, activeRenderer, activeRam, gc, jvmFlags)
-                                    }
-                                },
-                                label = { Text(gc.displayName) }
+                        Column {
+                            Text(
+                                cat.title,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                cat.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
                             )
                         }
                     }
-
-                    OutlinedTextField(
-                        value = jvmFlags,
-                        onValueChange = { jvmFlags = it },
-                        label = { Text("Пользовательские JVM-флаги") },
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = {
-                            selectedInstance?.let {
-                                onUpdateInstanceRuntime(it, activeJre, activeRenderer, activeRam, activeGc, jvmFlags)
-                            }
-                        },
-                        modifier = Modifier.align(Alignment.End),
-                        shape = RoundedCornerShape(10.dp)
-                    ) { Text("Применить флаги") }
                 }
             }
         }
 
-        // ---- 3. Графический бэкенд ----
-        item {
-            SectionHeader(
-                title = "Графический рендер",
-                subtitle = "Трансляция OpenGL в OpenGL ES / Vulkan"
-            )
-        }
-
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                GraphicsRenderer.entries.forEach { renderer ->
-                    val selected = activeRenderer == renderer
-                    GlassCard(
-                        onClick = {
-                            onUpdateSettings { it.copy(defaultRenderer = renderer.name) }
-                            selectedInstance?.let {
-                                onUpdateInstanceRuntime(it, activeJre, renderer, activeRam, activeGc, jvmFlags)
-                            }
-                        },
-                        borderColor = if (selected) StatusWarning else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("renderer_${renderer.name.lowercase()}")
-                    ) {
+        // Правая панель активной категории
+        GlassCard(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                when (selectedCategory) {
+                    0 -> {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.weight(1f)
+                            Text("Среда Java (OpenJDK)", style = MaterialTheme.typography.titleLarge)
+                            OutlinedButton(
+                                onClick = { jrePicker.launch(arrayOf("*/*")) },
+                                modifier = Modifier.testTag("import_jre_button"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
-                                Icon(
-                                    Icons.Rounded.Layers,
-                                    contentDescription = null,
-                                    tint = if (selected) StatusWarning else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Column {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(renderer.displayName, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-                                        MonolithBadge(text = renderer.apiBackend, color = StatusInfo)
+                                Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Импорт .tar.xz")
+                            }
+                        }
+                        JreRuntime.entries.forEach { jre ->
+                            val selected = activeJre == jre
+                            GlassCard(
+                                onClick = {
+                                    onUpdateSettings { it.copy(defaultJre = jre.name) }
+                                    selectedInstance?.let { onUpdateInstanceRuntime(it, jre, activeRenderer, activeRam, activeGc, jvmFlags) }
+                                },
+                                borderColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text(jre.label, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                                        Text(jre.recommendedFor, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    Text(renderer.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (selected) MonolithBadge("ВЫБРАНО", MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+
+                    1 -> {
+                        Text("Память JVM и сборщик мусора", style = MaterialTheme.typography.titleLarge)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Выделено ОЗУ (-Xmx)", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "$activeRam МБ",
+                                style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Slider(
+                            value = activeRam.toFloat(),
+                            onValueChange = { newVal ->
+                                val snapped = (newVal / 256f).toInt() * 256
+                                onUpdateSettings { it.copy(defaultRamMb = snapped) }
+                                selectedInstance?.let { onUpdateInstanceRuntime(it, activeJre, activeRenderer, snapped, activeGc, jvmFlags) }
+                            },
+                            valueRange = 1024f..8192f,
+                            modifier = Modifier.testTag("ram_slider")
+                        )
+                        Text(
+                            "-Xms${(activeRam / 2).coerceAtLeast(512)}M -Xmx${activeRam}M ${activeGc.flag}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(GcAlgorithm.entries) { gc ->
+                                FilterChip(
+                                    selected = activeGc == gc,
+                                    onClick = {
+                                        onUpdateSettings { it.copy(defaultGc = gc.name) }
+                                        selectedInstance?.let { onUpdateInstanceRuntime(it, activeJre, activeRenderer, activeRam, gc, jvmFlags) }
+                                    },
+                                    label = { Text(gc.displayName) }
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = jvmFlags,
+                            onValueChange = { jvmFlags = it },
+                            label = { Text("Пользовательские JVM-флаги") },
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = { selectedInstance?.let { onUpdateInstanceRuntime(it, activeJre, activeRenderer, activeRam, activeGc, jvmFlags) } },
+                            modifier = Modifier.align(Alignment.End),
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("Применить флаги") }
+                    }
+
+                    2 -> {
+                        Text("Графический рендер (OpenGL → ES/Vulkan)", style = MaterialTheme.typography.titleLarge)
+                        GraphicsRenderer.entries.forEach { renderer ->
+                            val selected = activeRenderer == renderer
+                            GlassCard(
+                                onClick = {
+                                    onUpdateSettings { it.copy(defaultRenderer = renderer.name) }
+                                    selectedInstance?.let { onUpdateInstanceRuntime(it, activeJre, renderer, activeRam, activeGc, jvmFlags) }
+                                },
+                                borderColor = if (selected) StatusWarning else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth().testTag("renderer_${renderer.name.lowercase()}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(renderer.displayName, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                                            MonolithBadge(renderer.apiBackend, StatusInfo)
+                                        }
+                                        Text(renderer.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                     Text(renderer.libraryName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
                     }
-                }
-            }
-        }
 
-        // ---- 4. Сенсорный ввод и геймпады ----
-        item {
-            SectionHeader(title = "Ввод и геймпады")
-        }
-
-        item {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Gamepad, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Чувствительность камеры: ${"%.1f".format(settings.touchSensitivity)}x", style = MaterialTheme.typography.titleSmall)
-                    }
-                    Slider(
-                        value = settings.touchSensitivity,
-                        onValueChange = { v -> onUpdateSettings { it.copy(touchSensitivity = v) } },
-                        valueRange = 0.2f..3.0f
-                    )
-                    Text("Мёртвая зона стика: ${(settings.deadZone * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
-                    Slider(
-                        value = settings.deadZone,
-                        onValueChange = { v -> onUpdateSettings { it.copy(deadZone = v) } },
-                        valueRange = 0.0f..0.3f
-                    )
-                    SettingToggleRow("Инверсия оси Y", "Для мыши и сенсорного обзора", settings.invertYAxis) { checked ->
-                        onUpdateSettings { it.copy(invertYAxis = checked) }
-                    }
-                    SettingToggleRow("Pointer Capture API", "Захват курсора OTG-мыши", settings.pointerCaptureEnabled) { checked ->
-                        onUpdateSettings { it.copy(pointerCaptureEnabled = checked) }
-                    }
-                    SettingToggleRow("Геймпады (Xbox / DualSense)", "Автомаппинг осей в LWJGL", settings.gamepadSupportEnabled) { checked ->
-                        onUpdateSettings { it.copy(gamepadSupportEnabled = checked) }
-                    }
-                }
-            }
-        }
-
-        // ---- 5. Кастомизация темы и фона ----
-        item {
-            SectionHeader(
-                title = "Внешний вид лаунчера",
-                subtitle = "AMOLED, Dynamic Color, акценты, шрифты и фоны"
-            )
-        }
-
-        item {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Режим темы", style = MaterialTheme.typography.titleSmall)
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(ThemeMode.entries) { mode ->
-                            FilterChip(
-                                selected = settings.themeMode == mode.name,
-                                onClick = { onUpdateSettings { it.copy(themeMode = mode.name) } },
-                                label = { Text(mode.displayName) }
-                            )
+                    3 -> {
+                        Text("Сенсорный ввод и геймпады", style = MaterialTheme.typography.titleLarge)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Чувствительность: ${"%.1f".format(settings.touchSensitivity)}x", style = MaterialTheme.typography.labelMedium)
+                                Slider(value = settings.touchSensitivity, onValueChange = { v -> onUpdateSettings { it.copy(touchSensitivity = v) } }, valueRange = 0.2f..3.0f)
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Мёртвая зона: ${(settings.deadZone * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+                                Slider(value = settings.deadZone, onValueChange = { v -> onUpdateSettings { it.copy(deadZone = v) } }, valueRange = 0.0f..0.3f)
+                            }
+                        }
+                        SettingToggleRow("Инверсия оси Y", "Для мыши и сенсорного обзора", settings.invertYAxis) { checked ->
+                            onUpdateSettings { it.copy(invertYAxis = checked) }
+                        }
+                        SettingToggleRow("Pointer Capture API", "Захват курсора OTG-мыши", settings.pointerCaptureEnabled) { checked ->
+                            onUpdateSettings { it.copy(pointerCaptureEnabled = checked) }
+                        }
+                        SettingToggleRow("Геймпады (Xbox / DualSense)", "Автомаппинг осей в LWJGL", settings.gamepadSupportEnabled) { checked ->
+                            onUpdateSettings { it.copy(gamepadSupportEnabled = checked) }
+                        }
+                        SettingToggleRow("Проверка SHA-1", "Верификация файлов Mojang, Modrinth и CurseForge", settings.verifySha1) { checked ->
+                            onUpdateSettings { it.copy(verifySha1 = checked) }
+                        }
+                        SettingToggleRow("Логи при запуске", "Открывать окно stdout/stderr", settings.showLogOnLaunch) { checked ->
+                            onUpdateSettings { it.copy(showLogOnLaunch = checked) }
                         }
                     }
 
-                    Text("Акцентный цвет", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AccentPalette.entries.forEach { palette ->
-                            val selected = settings.accentPalette == palette.name && !settings.dynamicColorEnabled
-                            Surface(
-                                onClick = {
-                                    onUpdateSettings { it.copy(accentPalette = palette.name, dynamicColorEnabled = false) }
-                                },
-                                modifier = Modifier.size(48.dp),
-                                shape = CircleShape,
-                                color = Color.Transparent,
-                                border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.onSurface) else null
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(palette.primaryHex))
-                                    )
+                    4 -> {
+                        Text("Оформление лаунчера", style = MaterialTheme.typography.titleLarge)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(ThemeMode.entries) { mode ->
+                                FilterChip(
+                                    selected = settings.themeMode == mode.name,
+                                    onClick = { onUpdateSettings { it.copy(themeMode = mode.name) } },
+                                    label = { Text(mode.displayName) }
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            AccentPalette.entries.forEach { palette ->
+                                val selected = settings.accentPalette == palette.name && !settings.dynamicColorEnabled
+                                Surface(
+                                    onClick = { onUpdateSettings { it.copy(accentPalette = palette.name, dynamicColorEnabled = false) } },
+                                    modifier = Modifier.size(48.dp),
+                                    shape = CircleShape,
+                                    color = Color.Transparent,
+                                    border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.onSurface) else null
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Box(modifier = Modifier.size(30.dp).clip(CircleShape).background(Color(palette.primaryHex)))
+                                    }
                                 }
                             }
                         }
-                    }
-
-                    SettingToggleRow("Dynamic Color (Material You)", "Цвета из системных обоев Android 12+", settings.dynamicColorEnabled) { checked ->
-                        onUpdateSettings { it.copy(dynamicColorEnabled = checked) }
-                    }
-
-                    Text("Шрифт интерфейса", style = MaterialTheme.typography.labelMedium)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(FontChoice.entries) { font ->
-                            FilterChip(
-                                selected = settings.fontChoice == font.name,
-                                onClick = { onUpdateSettings { it.copy(fontChoice = font.name) } },
-                                label = { Text(font.displayName) }
-                            )
+                        SettingToggleRow("Dynamic Color (Material You)", "Цвета из обоев Android 12+", settings.dynamicColorEnabled) { checked ->
+                            onUpdateSettings { it.copy(dynamicColorEnabled = checked) }
                         }
-                    }
-
-                    Text("Фон лаунчера", style = MaterialTheme.typography.labelMedium)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(BackgroundPreset.entries.filter { it != BackgroundPreset.CUSTOM }) { preset ->
-                            FilterChip(
-                                selected = settings.backgroundPreset == preset.name,
-                                onClick = { onUpdateSettings { it.copy(backgroundPreset = preset.name) } },
-                                label = { Text(preset.displayName) }
-                            )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(FontChoice.entries) { font ->
+                                FilterChip(
+                                    selected = settings.fontChoice == font.name,
+                                    onClick = { onUpdateSettings { it.copy(fontChoice = font.name) } },
+                                    label = { Text(font.displayName) }
+                                )
+                            }
                         }
-                        item {
-                            FilterChip(
-                                selected = settings.backgroundPreset == BackgroundPreset.CUSTOM.name,
-                                onClick = {
-                                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                },
-                                leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                label = { Text("Галерея") }
-                            )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(BackgroundPreset.entries.filter { it != BackgroundPreset.CUSTOM }) { preset ->
+                                FilterChip(
+                                    selected = settings.backgroundPreset == preset.name,
+                                    onClick = { onUpdateSettings { it.copy(backgroundPreset = preset.name) } },
+                                    label = { Text(preset.displayName) }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = settings.backgroundPreset == BackgroundPreset.CUSTOM.name,
+                                    onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                    leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text("Галерея") }
+                                )
+                            }
                         }
-                    }
-
-                    Text("Размытие фона: ${settings.backgroundBlurDp.toInt()} dp", style = MaterialTheme.typography.labelMedium)
-                    Slider(
-                        value = settings.backgroundBlurDp,
-                        onValueChange = { v -> onUpdateSettings { it.copy(backgroundBlurDp = v) } },
-                        valueRange = 0f..24f
-                    )
-
-                    Text("Затемнение фона: ${(settings.backgroundDimAlpha * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
-                    Slider(
-                        value = settings.backgroundDimAlpha,
-                        onValueChange = { v -> onUpdateSettings { it.copy(backgroundDimAlpha = v) } },
-                        valueRange = 0.25f..0.95f
-                    )
-
-                    SettingToggleRow("Проверка SHA-1", "Верифицировать файлы Mojang и Modrinth", settings.verifySha1) { checked ->
-                        onUpdateSettings { it.copy(verifySha1 = checked) }
-                    }
-                    SettingToggleRow("Открывать логи при запуске", "Показывать stdout/stderr JVM", settings.showLogOnLaunch) { checked ->
-                        onUpdateSettings { it.copy(showLogOnLaunch = checked) }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Размытие фона: ${settings.backgroundBlurDp.toInt()} dp", style = MaterialTheme.typography.labelMedium)
+                                Slider(value = settings.backgroundBlurDp, onValueChange = { v -> onUpdateSettings { it.copy(backgroundBlurDp = v) } }, valueRange = 0f..24f)
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Затемнение: ${(settings.backgroundDimAlpha * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+                                Slider(value = settings.backgroundDimAlpha, onValueChange = { v -> onUpdateSettings { it.copy(backgroundDimAlpha = v) } }, valueRange = 0.25f..0.95f)
+                            }
+                        }
                     }
                 }
             }

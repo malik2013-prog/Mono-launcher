@@ -130,3 +130,39 @@ interface SettingsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(settings: LauncherSettingsEntity)
 }
+
+data class ApiCacheStatsTuple(
+    val totalEntries: Int,
+    val totalHits: Int,
+    val totalBytes: Long
+)
+
+@Dao
+interface ApiCacheDao {
+    @Query("SELECT * FROM api_cache WHERE cacheKey = :key LIMIT 1")
+    suspend fun getByKey(key: String): ApiCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun put(entry: ApiCacheEntity)
+
+    @Query("UPDATE api_cache SET hitCount = hitCount + 1 WHERE cacheKey = :key")
+    suspend fun incrementHit(key: String)
+
+    @Query("DELETE FROM api_cache WHERE expiresAt < :now")
+    suspend fun pruneExpired(now: Long): Int
+
+    @Query("DELETE FROM api_cache WHERE provider = :provider")
+    suspend fun clearByProvider(provider: String)
+
+    @Query("DELETE FROM api_cache")
+    suspend fun clearAll()
+
+    @Query(
+        "SELECT COUNT(*) AS totalEntries, " +
+            "COALESCE(SUM(hitCount), 0) AS totalHits, " +
+            "COALESCE(SUM(sizeBytes), 0) AS totalBytes " +
+            "FROM api_cache"
+    )
+    fun observeStats(): Flow<ApiCacheStatsTuple>
+}
+

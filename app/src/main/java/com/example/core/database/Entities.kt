@@ -89,3 +89,16 @@ data class LauncherSettingsEntity(
     val maxConcurrentDownloads: Int = 6,
     val verifySha1: Boolean = true
 )
+
+@Entity(tableName = "api_cache")
+data class ApiCacheEntity(
+    @PrimaryKey val cacheKey: String,
+    val provider: String,       // MODRINTH | CURSEFORGE
+    val endpointType: String,   // SEARCH | PROJECT | VERSIONS
+    val payloadJson: String,
+    val sizeBytes: Int,
+    val hitCount: Int = 0,
+    val createdAt: Long = System.currentTimeMillis(),
+    val expiresAt: Long
+)
+

@@ -10,11 +10,19 @@ import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Extension
@@ -23,15 +31,18 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Gamepad
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,11 +51,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -57,7 +71,6 @@ import com.example.core.model.ThemeMode
 import com.example.ui.MainViewModel
 import com.example.ui.screens.AccountManagerSheet
 import com.example.ui.screens.ControlsEditorScreen
-import com.example.ui.screens.GamePlayOverlay
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.InstancesScreen
 import com.example.ui.screens.LogConsoleDialog
@@ -83,6 +96,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         enableEdgeToEdge()
         setContent {
             MonolithApp(viewModel = viewModel)
@@ -98,6 +112,7 @@ private fun MonolithApp(viewModel: MainViewModel) {
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
     val allContent by viewModel.allContent.collectAsStateWithLifecycle()
     val controlLayouts by viewModel.controlLayouts.collectAsStateWithLifecycle()
+    val cacheStats by viewModel.cacheStats.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     val themeMode = runCatching { ThemeMode.valueOf(settings.themeMode) }.getOrDefault(ThemeMode.DARK)
@@ -108,12 +123,21 @@ private fun MonolithApp(viewModel: MainViewModel) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showAccountSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
 
     LaunchedEffect(uiState.statusMessage) {
         val msg = uiState.statusMessage
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
             viewModel.dismissStatusMessage()
+        }
+    }
+
+    LaunchedEffect(uiState.pendingLaunchInstanceId) {
+        val instId = uiState.pendingLaunchInstanceId
+        if (!instId.isNullOrBlank()) {
+            viewModel.consumePendingLaunch()
+            context.startActivity(GameActivity.createIntent(context, instId))
         }
     }
 
@@ -134,7 +158,6 @@ private fun MonolithApp(viewModel: MainViewModel) {
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            // Кастомизируемый фоновый слой (пресеты / фото из галереи + blur + dim)
             LauncherBackgroundLayer(
                 preset = bgPreset,
                 customUri = settings.customBackgroundUri,
@@ -146,15 +169,38 @@ private fun MonolithApp(viewModel: MainViewModel) {
             Scaffold(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                bottomBar = {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
-                        tonalElevation = 0.dp
+                snackbarHost = { SnackbarHost(snackbarHostState) }
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    // Горизонтальная боковая панель навигации (NavigationRail)
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        header = {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.img_monolith_icon),
+                                    contentDescription = "Логотип Monolith Launcher",
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxHeight()
                     ) {
+                        Spacer(Modifier.weight(0.5f))
                         navTabs.forEachIndexed { index, tab ->
                             val isSelected = selectedTab == index
-                            NavigationBarItem(
+                            NavigationRailItem(
                                 selected = isSelected,
                                 onClick = { selectedTab = index },
                                 icon = {
@@ -163,69 +209,93 @@ private fun MonolithApp(viewModel: MainViewModel) {
                                         contentDescription = tab.label
                                     )
                                 },
-                                label = { Text(tab.label) },
+                                label = { Text(tab.label, maxLines = 1) },
+                                alwaysShowLabel = true,
                                 modifier = Modifier.testTag(tab.testTag)
                             )
                         }
+                        Spacer(Modifier.weight(1f))
+                        IconButton(
+                            onClick = { viewModel.setLogConsoleVisible(true) },
+                            modifier = Modifier
+                                .padding(bottom = 8.dp)
+                                .testTag("rail_logs_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Terminal,
+                                contentDescription = "Консоль логов JVM",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                }
-            ) { innerPadding ->
-                Crossfade(
-                    targetState = selectedTab,
-                    label = "screen_crossfade",
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                ) { tab ->
-                    when (tab) {
-                        0 -> HomeScreen(
-                            instances = instances,
-                            selectedInstance = activeInstance,
-                            activeAccount = activeAccount,
-                            uiState = uiState,
-                            installedModsCount = installedModsCount,
-                            onLaunchClick = { viewModel.launchActiveInstance() },
-                            onSelectInstance = { viewModel.selectInstance(it) },
-                            onOpenAccounts = { showAccountSheet = true },
-                            onOpenLogs = { viewModel.setLogConsoleVisible(true) },
-                            onNavigateToInstances = { selectedTab = 1 },
-                            onNavigateToControls = { selectedTab = 2 },
-                            onNavigateToSettings = { selectedTab = 3 }
-                        )
-                        1 -> InstancesScreen(
-                            instances = instances,
-                            selectedInstance = activeInstance,
-                            allContent = allContent,
-                            uiState = uiState,
-                            onSelectInstance = { viewModel.selectInstance(it) },
-                            onCreateInstance = viewModel::createInstance,
-                            onDeleteInstance = viewModel::deleteInstance,
-                            onToggleContent = viewModel::toggleInstalledContent,
-                            onDeleteContent = viewModel::deleteInstalledContent,
-                            onRefreshManifest = viewModel::refreshMojangManifest,
-                            onChangeVersionFilter = viewModel::setVersionFilter,
-                            onInstallMojangVersion = viewModel::installMojangVersionAsNewInstance,
-                            onChangeModrinthType = viewModel::setModrinthContentType,
-                            onSearchModrinth = viewModel::searchModrinth,
-                            onInstallModrinth = viewModel::installModrinthProject
-                        )
-                        2 -> ControlsEditorScreen(
-                            buttons = uiState.activeControlButtons,
-                            presets = controlLayouts,
-                            onUpdateButtons = viewModel::updateActiveControlButtons,
-                            onSaveLayout = viewModel::saveControlLayout,
-                            onApplyPreset = viewModel::applyLayoutPreset,
-                            onExportJson = viewModel::exportActiveControlsJson,
-                            onImportJson = viewModel::importControlsJson,
-                            onTestOverlay = { viewModel.setPlayOverlayVisible(true) }
-                        )
-                        3 -> SettingsScreen(
-                            settings = settings,
-                            selectedInstance = activeInstance,
-                            onUpdateSettings = viewModel::updateSettings,
-                            onUpdateInstanceRuntime = viewModel::updateInstanceRuntime,
-                            onImportJreArchive = viewModel::importJreArchiveNotice
-                        )
+
+                    VerticalDivider(
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                        thickness = 1.dp
+                    )
+
+                    Crossfade(
+                        targetState = selectedTab,
+                        label = "screen_crossfade",
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) { tab ->
+                        when (tab) {
+                            0 -> HomeScreen(
+                                instances = instances,
+                                selectedInstance = activeInstance,
+                                activeAccount = activeAccount,
+                                uiState = uiState,
+                                installedModsCount = installedModsCount,
+                                onLaunchClick = { viewModel.launchActiveInstance() },
+                                onSelectInstance = { viewModel.selectInstance(it) },
+                                onOpenAccounts = { showAccountSheet = true },
+                                onOpenLogs = { viewModel.setLogConsoleVisible(true) },
+                                onNavigateToInstances = { selectedTab = 1 },
+                                onNavigateToControls = { selectedTab = 2 },
+                                onNavigateToSettings = { selectedTab = 3 }
+                            )
+                            1 -> InstancesScreen(
+                                instances = instances,
+                                selectedInstance = activeInstance,
+                                allContent = allContent,
+                                cacheStats = cacheStats,
+                                uiState = uiState,
+                                onSelectInstance = { viewModel.selectInstance(it) },
+                                onCreateInstance = viewModel::createInstance,
+                                onDeleteInstance = viewModel::deleteInstance,
+                                onToggleContent = viewModel::toggleInstalledContent,
+                                onDeleteContent = viewModel::deleteInstalledContent,
+                                onRefreshManifest = viewModel::refreshMojangManifest,
+                                onChangeVersionFilter = viewModel::setVersionFilter,
+                                onInstallMojangVersion = viewModel::installMojangVersionAsNewInstance,
+                                onChangeProvider = viewModel::setContentProvider,
+                                onChangeContentType = viewModel::setContentType,
+                                onSearchContent = viewModel::searchContent,
+                                onClearCache = viewModel::clearApiCache,
+                                onResolveDependencies = viewModel::resolveAndPreviewDependencies,
+                                onConfirmInstallPlan = viewModel::confirmInstallDependencyPlan,
+                                onDismissDependencyPlan = viewModel::dismissDependencyPlan
+                            )
+                            2 -> ControlsEditorScreen(
+                                buttons = uiState.activeControlButtons,
+                                presets = controlLayouts,
+                                onUpdateButtons = viewModel::updateActiveControlButtons,
+                                onSaveLayout = viewModel::saveControlLayout,
+                                onApplyPreset = viewModel::applyLayoutPreset,
+                                onExportJson = viewModel::exportActiveControlsJson,
+                                onImportJson = viewModel::importControlsJson,
+                                onTestOverlay = { viewModel.openGameActivityForTest() }
+                            )
+                            3 -> SettingsScreen(
+                                settings = settings,
+                                selectedInstance = activeInstance,
+                                onUpdateSettings = viewModel::updateSettings,
+                                onUpdateInstanceRuntime = viewModel::updateInstanceRuntime,
+                                onImportJreArchive = viewModel::importJreArchiveNotice
+                            )
+                        }
                     }
                 }
             }
@@ -251,17 +321,6 @@ private fun MonolithApp(viewModel: MainViewModel) {
                     logLines = uiState.logLines,
                     onClear = viewModel::clearLogs,
                     onDismiss = { viewModel.setLogConsoleVisible(false) }
-                )
-            }
-
-            if (uiState.showPlayOverlay) {
-                GamePlayOverlay(
-                    instance = activeInstance,
-                    buttons = uiState.activeControlButtons,
-                    touchSensitivity = settings.touchSensitivity,
-                    onLogEvent = viewModel::appendLog,
-                    onOpenLogs = { viewModel.setLogConsoleVisible(true) },
-                    onClose = { viewModel.setPlayOverlayVisible(false) }
                 )
             }
         }

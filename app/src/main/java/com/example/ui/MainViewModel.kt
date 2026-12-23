@@ -17,11 +17,15 @@ import com.example.core.model.GcAlgorithm
 import com.example.core.model.GraphicsRenderer
 import com.example.core.model.JreRuntime
 import com.example.core.model.ModLoaderType
+import com.example.core.network.CacheStats
+import com.example.core.network.ContentProvider
+import com.example.core.network.DependencyResolutionPlan
 import com.example.core.network.DeviceCodeResponse
 import com.example.core.network.DownloadProgress
-import com.example.core.network.ModrinthProjectHit
 import com.example.core.network.MojangVersionSummary
-import com.example.runtime.JRELauncher
+import com.example.core.network.UnifiedProject
+import com.example.core.pojav.PojavCoreBridge
+import com.example.core.pojav.PojavCoreStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,15 +52,25 @@ data class LauncherUiState(
     val latestRelease: String = "",
     val latestSnapshot: String = "",
     val versionsStatus: AsyncStatus = AsyncStatus.Idle,
-    val versionFilter: String = "release", // release, snapshot, old_beta, old_alpha
-    val modrinthResults: List<ModrinthProjectHit> = emptyList(),
-    val modrinthStatus: AsyncStatus = AsyncStatus.Idle,
-    val modrinthQuery: String = "",
-    val modrinthType: ContentType = ContentType.MOD,
-    val installingProjectId: String? = null,
+    val versionFilter: String = "release",
+    // Единый браузер Modrinth + CurseForge с кэшем и зависимостями
+    val contentProvider: ContentProvider = ContentProvider.ALL,
+    val contentResults: List<UnifiedProject> = emptyList(),
+    val contentStatus: AsyncStatus = AsyncStatus.Idle,
+    val contentQuery: String = "",
+    val contentType: ContentType = ContentType.MOD,
+    val contentServedFromCache: Boolean = false,
+    val contentCacheAgeSec: Long = 0L,
+    val contentWarnings: List<String> = emptyList(),
+    val isCurseForgeKeyConfigured: Boolean = false,
+    val resolvingProjectId: String? = null,
+    val dependencyPlan: DependencyResolutionPlan? = null,
+    val isInstallingPlan: Boolean = false,
+    // Загрузка и запуск через ядро PojavLauncher
     val downloadProgress: DownloadProgress? = null,
     val isLaunching: Boolean = false,
-    val showPlayOverlay: Boolean = false,
+    val pendingLaunchInstanceId: String? = null,
+    val pojavCoreStatus: PojavCoreStatus? = null,
     val showLogConsole: Boolean = false,
     val logLines: List<String> = emptyList(),
     val statusMessage: String? = null,
@@ -89,24 +103,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val settings: StateFlow<LauncherSettingsEntity> = repo.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LauncherSettingsEntity())
 
-    private val _uiState = MutableStateFlow(LauncherUiState())
+    val cacheStats: StateFlow<CacheStats> = repo.cacheStats
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CacheStats())
+
+    private val _uiState = MutableStateFlow(
+        LauncherUiState(isCurseForgeKeyConfigured = repo.contentRepo.isCurseForgeConfigured)
+    )
     val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
 
     private var launchJob: Job? = null
-    private var modrinthJob: Job? = null
+    private var searchJob: Job? = null
 
     init {
-        appendLog("[INIT] Monolith Launcher v1.0.0 запущен")
+        val coreStatus = PojavCoreBridge.inspectCore(app)
+        _uiState.update { it.copy(pojavCoreStatus = coreStatus) }
+        appendLog("[INIT] Monolith Launcher v2.0.0 (PojavLauncher Compose Shell)")
         appendLog("[ARCH] ABI: ${android.os.Build.SUPPORTED_ABIS.joinToString(", ")}")
+        appendLog("[POJAV] ${coreStatus.summary}")
         appendLog(
-            if (JRELauncher.isNativeBridgeLoaded()) {
-                "[JNI] libmonolith_bridge.so загружена"
+            if (repo.contentRepo.isCurseForgeConfigured) {
+                "[API] CurseForge API v1 подключён через Secrets/BuildConfig"
             } else {
-                "[JNI] Режим предварительного просмотра (NDK-библиотека подключается при локальной сборке)"
+                "[API] CurseForge API ключ не задан — активен Modrinth v2 (задайте CURSEFORGE_API_KEY в Secrets)"
             }
         )
         viewModelScope.launch {
             repo.ensureSeeded()
+            val pruned = repo.pruneExpiredCache()
+            if (pruned > 0) appendLog("[CACHE] Удалено $pruned устаревших записей из Room API-кэша")
             repo.controlLayouts.collect { layouts ->
                 val active = layouts.firstOrNull { it.isActive } ?: layouts.firstOrNull()
                 if (active != null) {
@@ -118,39 +142,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         refreshMojangManifest()
-        searchModrinth("")
+        searchContent(query = "", forceRefresh = false)
     }
 
     fun appendLog(line: String) {
         val stamped = "[${timeFormat.format(Date())}] $line"
         _uiState.update { state ->
-            val updated = (state.logLines + stamped).takeLast(180)
-            state.copy(logLines = updated)
+            state.copy(logLines = (state.logLines + stamped).takeLast(200))
         }
     }
 
-    fun clearLogs() {
-        _uiState.update { it.copy(logLines = emptyList()) }
-    }
+    fun clearLogs() = _uiState.update { it.copy(logLines = emptyList()) }
+    fun dismissStatusMessage() = _uiState.update { it.copy(statusMessage = null) }
+    fun setLogConsoleVisible(visible: Boolean) = _uiState.update { it.copy(showLogConsole = visible) }
 
-    fun dismissStatusMessage() {
-        _uiState.update { it.copy(statusMessage = null) }
-    }
+    fun consumePendingLaunch() = _uiState.update { it.copy(pendingLaunchInstanceId = null) }
 
-    fun setLogConsoleVisible(visible: Boolean) {
-        _uiState.update { it.copy(showLogConsole = visible) }
-    }
-
-    fun setPlayOverlayVisible(visible: Boolean) {
-        _uiState.update { it.copy(showPlayOverlay = visible) }
+    fun openGameActivityForTest() {
+        val id = selectedInstance.value?.id ?: instances.value.firstOrNull()?.id ?: return
+        _uiState.update { it.copy(pendingLaunchInstanceId = id) }
     }
 
     // ---- Mojang Manifest ----
     fun refreshMojangManifest() {
         viewModelScope.launch {
             _uiState.update { it.copy(versionsStatus = AsyncStatus.Loading) }
-            val result = repo.fetchMojangManifest()
-            result.onSuccess { manifest ->
+            repo.fetchMojangManifest().onSuccess { manifest ->
                 appendLog("[MOJANG] Загружен манифест: ${manifest.versions.size} версий (Release: ${manifest.latest.release})")
                 _uiState.update {
                     it.copy(
@@ -163,16 +180,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { err ->
                 val msg = err.localizedMessage ?: "Нет связи с серверами Mojang"
                 appendLog("[ERROR] $msg")
-                _uiState.update {
-                    it.copy(versionsStatus = AsyncStatus.Error(msg))
-                }
+                _uiState.update { it.copy(versionsStatus = AsyncStatus.Error(msg)) }
             }
         }
     }
 
-    fun setVersionFilter(type: String) {
-        _uiState.update { it.copy(versionFilter = type) }
-    }
+    fun setVersionFilter(type: String) = _uiState.update { it.copy(versionFilter = type) }
 
     // ---- Instances ----
     fun selectInstance(id: String) {
@@ -209,7 +222,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ramMb = ramMb,
                 gcType = gc.name,
                 renderer = renderer.name,
-                gameDirName = "$safeDir-${mcVersion}",
+                gameDirName = "$safeDir-$mcVersion",
                 isSelected = true
             )
             repo.createOrUpdateInstance(instance)
@@ -279,55 +292,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val summary = _uiState.value.mojangVersions.firstOrNull { it.id == instance.mcVersion }
             if (summary != null) {
-                repo.installVersion(summary, currentSettings.verifySha1) { line ->
-                    appendLog(line)
-                }.collect { progress ->
-                    _uiState.update { it.copy(downloadProgress = progress) }
-                }
+                repo.installVersion(summary, currentSettings.verifySha1) { appendLog(it) }
+                    .collect { progress -> _uiState.update { it.copy(downloadProgress = progress) } }
             } else {
-                appendLog("[WARN] Версия ${instance.mcVersion} не найдена в кэше манифеста — переход к конфигурации JVM")
+                appendLog("[WARN] Версия ${instance.mcVersion} не найдена в кэше манифеста — переход к профилю модлоадера и PojavLauncher")
             }
 
-            // Собираем реальные аргументы JVM и Minecraft
-            val jreDir = File(repo.mojangRepo.runtimesDir, jreEnum.dirName)
-            val nativeLibDir = File(app.applicationInfo.nativeLibraryDir)
-            val classPath = "${repo.mojangRepo.versionsDir}/${instance.mcVersion}/${instance.mcVersion}.jar"
-            val jvmArgs = JRELauncher.buildJvmArgs(
-                instance.ramMb,
-                gcEnum.flag,
-                instance.customJvmArgs,
-                classPath,
-                gameDir,
-                if (account?.accountType == "ELYBY") "${gameDir.absolutePath}/authlib-injector.jar" else null,
-                account?.authServerUrl
-            )
-            val gameArgs = listOf(
-                "--username", account?.username ?: "MonolithPlayer",
-                "--version", instance.mcVersion,
-                "--gameDir", gameDir.absolutePath,
-                "--assetsDir", repo.mojangRepo.assetsDir.absolutePath,
-                "--assetIndex", instance.mcVersion,
-                "--uuid", account?.uuid ?: "00000000-0000-0000-0000-000000000000",
-                "--userType", if (account?.accountType == "MICROSOFT") "msa" else "legacy",
-                "--versionType", "Monolith"
-            )
+            val loaderType = runCatching { ModLoaderType.valueOf(instance.loaderType) }.getOrDefault(ModLoaderType.VANILLA)
+            if (loaderType in setOf(ModLoaderType.FABRIC, ModLoaderType.QUILT, ModLoaderType.FORGE, ModLoaderType.NEOFORGE)) {
+                repo.fetchModLoaderVersions(loaderType, instance.mcVersion).onSuccess { list ->
+                    val chosen = list.firstOrNull { it.stable } ?: list.firstOrNull()
+                    if (chosen != null && chosen.loaderVersion != instance.loaderVersion) {
+                        repo.createOrUpdateInstance(instance.copy(loaderVersion = chosen.loaderVersion))
+                        appendLog("[LOADER] Выбрана актуальная версия ${loaderType.displayName}: ${chosen.loaderVersion}")
+                    }
+                }.onFailure { err ->
+                    appendLog("[LOADER] Не удалось обновить список ${loaderType.displayName}: ${err.message}")
+                }
+                repo.installModLoader(instance) { appendLog(it) }
+                    .collect { progress -> _uiState.update { it.copy(downloadProgress = progress) } }
+            }
 
-            JRELauncher.launchSafely(
-                jreDir,
-                nativeLibDir,
-                gameDir,
-                rendererEnum.name,
-                "net.minecraft.client.main.Main",
-                jvmArgs,
-                gameArgs
-            ) { line -> appendLog(line) }
+            val rootDir = File(app.filesDir, "monolith").apply { mkdirs() }
+            val spec = PojavCoreBridge.buildLaunchSpec(
+                context = app,
+                instance = instance,
+                account = account,
+                accessToken = account?.tokenKeyAlias?.takeIf { it.isNotBlank() }?.let { app.tokenVault.readToken(it) },
+                mainClass = when (loaderType) {
+                    ModLoaderType.FABRIC -> "net.fabricmc.loader.impl.launch.knot.KnotClient"
+                    ModLoaderType.QUILT -> "org.quiltmc.loader.impl.launch.knot.KnotClient"
+                    else -> "net.minecraft.client.main.Main"
+                },
+                rootDir = rootDir
+            )
+            appendLog("[POJAV] Аргументы подготовлены (${spec.jvmArgs.size} JVM flags, renderer=${rendererEnum.displayName})")
 
             repo.markInstanceInstalled(instance.id, true)
             _uiState.update {
                 it.copy(
                     isLaunching = false,
-                    showPlayOverlay = true,
-                    statusMessage = "Оверлей игры открыт для ${instance.name}"
+                    pendingLaunchInstanceId = instance.id,
+                    statusMessage = "Открытие GameActivity для ${instance.name}"
                 )
             }
         }
@@ -350,79 +356,146 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    // ---- Modrinth Content Browser ----
-    fun setModrinthContentType(type: ContentType) {
-        _uiState.update { it.copy(modrinthType = type) }
-        searchModrinth(_uiState.value.modrinthQuery)
+    // ---- Unified Modrinth + CurseForge Browser & Caching ----
+    fun setContentProvider(provider: ContentProvider) {
+        _uiState.update { it.copy(contentProvider = provider) }
+        searchContent(_uiState.value.contentQuery, forceRefresh = false)
     }
 
-    fun searchModrinth(query: String) {
-        _uiState.update { it.copy(modrinthQuery = query, modrinthStatus = AsyncStatus.Loading) }
-        modrinthJob?.cancel()
-        modrinthJob = viewModelScope.launch {
-            val activeInst = selectedInstance.value
-            val type = _uiState.value.modrinthType
-            val loaderSlug = if (type == ContentType.MOD) {
-                runCatching { ModLoaderType.valueOf(activeInst?.loaderType ?: "FABRIC").modrinthSlug }.getOrNull()
-            } else null
+    fun setContentType(type: ContentType) {
+        _uiState.update { it.copy(contentType = type) }
+        searchContent(_uiState.value.contentQuery, forceRefresh = false)
+    }
 
-            val result = repo.searchModrinth(
-                query = query.trim(),
-                projectType = type.projectType,
-                mcVersion = null,
-                loaderSlug = loaderSlug
+    fun searchContent(query: String, forceRefresh: Boolean = false) {
+        _uiState.update {
+            it.copy(
+                contentQuery = query,
+                contentStatus = AsyncStatus.Loading,
+                contentWarnings = emptyList()
             )
-            result.onSuccess { hits ->
+        }
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            val activeInst = selectedInstance.value
+            val type = _uiState.value.contentType
+            val loader = runCatching {
+                ModLoaderType.valueOf(activeInst?.loaderType ?: "FABRIC")
+            }.getOrNull()
+
+            val result = repo.searchUnifiedContent(
+                query = query.trim(),
+                provider = _uiState.value.contentProvider,
+                contentType = type,
+                mcVersion = null,
+                loader = if (type == ContentType.MOD) loader else null,
+                forceRefresh = forceRefresh
+            )
+            result.onSuccess { batch ->
+                appendLog(
+                    "[SEARCH] ${_uiState.value.contentProvider.displayName}: найдено ${batch.items.size} " +
+                        if (batch.servedFromCache) "(ИЗ КЭША, ${batch.cacheAgeSeconds}с)" else "(СВЕЖИЙ ЗАПРОС)"
+                )
                 _uiState.update {
-                    it.copy(modrinthResults = hits, modrinthStatus = AsyncStatus.Idle)
+                    it.copy(
+                        contentResults = batch.items,
+                        contentServedFromCache = batch.servedFromCache,
+                        contentCacheAgeSec = batch.cacheAgeSeconds,
+                        contentWarnings = batch.warnings,
+                        contentStatus = AsyncStatus.Idle
+                    )
                 }
             }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Ошибка загрузки каталога"
+                appendLog("[ERROR] $msg")
+                _uiState.update { it.copy(contentStatus = AsyncStatus.Error(msg)) }
+            }
+        }
+    }
+
+    fun clearApiCache() {
+        viewModelScope.launch {
+            repo.clearApiCache()
+            appendLog("[CACHE] L1/L2 кэш Modrinth и CurseForge полностью очищен")
+            _uiState.update { it.copy(statusMessage = "Кэш API очищен") }
+        }
+    }
+
+    fun resolveAndPreviewDependencies(project: UnifiedProject) {
+        val instance = selectedInstance.value ?: instances.value.firstOrNull() ?: return
+        val loader = runCatching { ModLoaderType.valueOf(instance.loaderType) }.getOrDefault(ModLoaderType.FABRIC)
+        val installedIds = allContent.value.filter { it.instanceId == instance.id }.map { it.projectId }.toSet()
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(resolvingProjectId = project.id) }
+            appendLog("[DEPS] Анализ зависимостей и совместимости для «${project.title}» (${instance.mcVersion} / ${loader.displayName})")
+            val res = repo.resolveDependencies(
+                project = project,
+                targetMcVersion = instance.mcVersion,
+                targetLoader = loader,
+                installedProjectIds = installedIds
+            )
+            res.onSuccess { plan ->
+                appendLog(
+                    "[DEPS] Готово: обязательных=${plan.requiredItems.size}, опциональных=${plan.optionalItems.size}, " +
+                        "конфликтов=${plan.incompatibleWarnings.size}, из кэша=${plan.resolvedFromCacheCount}"
+                )
+                _uiState.update { it.copy(dependencyPlan = plan, resolvingProjectId = null) }
+            }.onFailure { err ->
+                appendLog("[ERROR] Ошибка разрешения зависимостей: ${err.message}")
                 _uiState.update {
-                    it.copy(modrinthStatus = AsyncStatus.Error(err.localizedMessage ?: "Ошибка Modrinth API"))
+                    it.copy(
+                        resolvingProjectId = null,
+                        statusMessage = "Ошибка зависимостей: ${err.localizedMessage}"
+                    )
                 }
             }
         }
     }
 
-    fun installModrinthProject(hit: ModrinthProjectHit) {
-        val instance = selectedInstance.value ?: instances.value.firstOrNull() ?: return
-        val contentType = _uiState.value.modrinthType
-        viewModelScope.launch {
-            _uiState.update { it.copy(installingProjectId = hit.projectId) }
-            val loaderSlug = if (contentType == ContentType.MOD) {
-                runCatching { ModLoaderType.valueOf(instance.loaderType).modrinthSlug }.getOrNull()
-            } else null
+    fun dismissDependencyPlan() {
+        _uiState.update { it.copy(dependencyPlan = null) }
+    }
 
-            val versionsResult = repo.fetchModrinthVersions(
-                projectId = hit.projectId,
-                mcVersion = instance.mcVersion,
-                loaderSlug = loaderSlug
-            )
-            versionsResult.onSuccess { versions ->
-                val chosen = versions.firstOrNull()
-                val file = chosen?.files?.firstOrNull { it.primary } ?: chosen?.files?.firstOrNull()
-                if (chosen != null && file != null) {
-                    val installRes = repo.installModrinthItem(
-                        instance = instance,
-                        hit = hit,
-                        version = chosen,
-                        file = file,
-                        contentType = contentType.name,
-                        folderName = contentType.folderName,
-                        verifySha1 = settings.value.verifySha1
-                    ) { appendLog(it) }
-                    installRes.onSuccess {
-                        _uiState.update { it.copy(statusMessage = "Установлено: ${hit.title} (${chosen.versionNumber})") }
-                    }.onFailure { e ->
-                        _uiState.update { it.copy(statusMessage = "Ошибка загрузки: ${e.localizedMessage}") }
-                    }
-                } else {
-                    _uiState.update { it.copy(statusMessage = "Нет совместимых файлов для ${hit.title}") }
+    fun confirmInstallDependencyPlan(plan: DependencyResolutionPlan, selectedOptionalIds: Set<String>) {
+        val instance = selectedInstance.value ?: instances.value.firstOrNull() ?: return
+        val contentType = _uiState.value.contentType
+        val toInstall = buildList {
+            add(plan.rootItem)
+            addAll(plan.requiredItems)
+            addAll(plan.optionalItems.filter { it.project.id in selectedOptionalIds })
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isInstallingPlan = true, dependencyPlan = null) }
+            runCatching {
+                repo.installResolvedBatch(
+                    instance = instance,
+                    items = toInstall,
+                    folderName = contentType.folderName,
+                    contentTypeName = contentType.name,
+                    verifySha1 = settings.value.verifySha1
+                ) { appendLog(it) }.collect { prog ->
+                    _uiState.update { it.copy(downloadProgress = prog) }
                 }
-            }.onFailure { e ->
-                _uiState.update { it.copy(statusMessage = "Ошибка Modrinth: ${e.localizedMessage}") }
+                repo.recordInstalledItems(instance.id, toInstall, contentType.name)
+            }.onSuccess {
+                val addedCount = toInstall.count { !it.alreadyInstalled }
+                _uiState.update {
+                    it.copy(
+                        isInstallingPlan = false,
+                        statusMessage = "Установлено файлов: $addedCount (включая зависимости)"
+                    )
+                }
+            }.onFailure { err ->
+                appendLog("[ERROR] Сбой пакетной установки: ${err.message}")
+                _uiState.update {
+                    it.copy(
+                        isInstallingPlan = false,
+                        statusMessage = "Ошибка установки: ${err.localizedMessage}"
+                    )
+                }
             }
-            _uiState.update { it.copy(installingProjectId = null) }
         }
     }
 
@@ -446,8 +519,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startMicrosoftDeviceCodeFlow() {
         viewModelScope.launch {
             _uiState.update { it.copy(authBusy = true, authError = null) }
-            val result = repo.authRepo.requestMicrosoftDeviceCode()
-            result.onSuccess { code ->
+            repo.authRepo.requestMicrosoftDeviceCode().onSuccess { code ->
                 appendLog("[AUTH] Microsoft Device Code получен: ${code.userCode}")
                 _uiState.update { it.copy(msDeviceCode = code, authBusy = false) }
             }.onFailure { err ->
@@ -458,15 +530,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun dismissDeviceCode() {
-        _uiState.update { it.copy(msDeviceCode = null, authError = null) }
-    }
+    fun dismissDeviceCode() = _uiState.update { it.copy(msDeviceCode = null, authError = null) }
 
     fun signInElyBy(login: String, password: String, serverUrl: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(authBusy = true, authError = null) }
-            val result = repo.authRepo.authenticateElyBy(login, password, serverUrl)
-            result.onSuccess { account ->
+            repo.authRepo.authenticateElyBy(login, password, serverUrl).onSuccess { account ->
                 repo.upsertActiveAccount(account)
                 appendLog("[AUTH] Успешный вход Ely.by: ${account.username}")
                 _uiState.update {
@@ -550,11 +619,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---- Settings ----
     fun updateSettings(transform: (LauncherSettingsEntity) -> LauncherSettingsEntity) {
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.updateSettings(transform)
-        }
+        viewModelScope.launch(Dispatchers.IO) { repo.updateSettings(transform) }
     }
 
     fun importJreArchiveNotice(fileName: String) {

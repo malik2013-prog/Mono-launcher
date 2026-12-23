@@ -11,9 +11,10 @@ import androidx.room.RoomDatabase
         AccountEntity::class,
         InstalledContentEntity::class,
         ControlLayoutEntity::class,
-        LauncherSettingsEntity::class
+        LauncherSettingsEntity::class,
+        ApiCacheEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MonolithDatabase : RoomDatabase() {
@@ -22,6 +23,7 @@ abstract class MonolithDatabase : RoomDatabase() {
     abstract fun contentDao(): ContentDao
     abstract fun controlLayoutDao(): ControlLayoutDao
     abstract fun settingsDao(): SettingsDao
+    abstract fun apiCacheDao(): ApiCacheDao
 
     companion object {
         @Volatile
