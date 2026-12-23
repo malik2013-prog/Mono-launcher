@@ -1,0 +1,6 @@
+{
+  "name": "Monolith Launcher",
+  "description": "Полноценный Android-лаунчер Minecraft: Java Edition с менеджером версий Mojang, Modrinth, JRE 8/17/21, JNI-мостом и редактором управления.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
